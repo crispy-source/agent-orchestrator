@@ -1,52 +1,100 @@
-# Agent Orchestrator v0.1.3
+# Agent Orchestrator
 
-Trimiți un task o singură dată. Claude Code implementează, testele rulează în sandbox, Codex face review read-only, iar defectele dovedite se întorc la Claude pentru cel mult două runde de corecție. Mai multe taskuri cu dependențe se pot rula consecutiv dintr-o [coadă](#coada-de-sarcini).
+[![CI](https://github.com/crispy-source/agent-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/crispy-source/agent-orchestrator/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node >= 24.2](https://img.shields.io/badge/node-%3E%3D24.2-339933)
+![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey)
+![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
+![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
 
+Hand over a task once. [Claude Code](https://docs.claude.com/en/docs/claude-code) implements it, your tests run in a sandbox, [Codex](https://github.com/openai/codex) reviews it read-only, and proven defects go back to Claude for at most two correction rounds. A queue runs several dependent tasks unattended, in a private clone, with call and time budgets.
+
+It drives the official CLIs with your subscription logins (Claude and ChatGPT). API keys are removed from the agents' environment and an API-key login is refused.
+
+> **Language note:** this documentation is in English, but CLI messages, reports and the agents' written summaries are currently in **Romanian**. See the [roadmap](ROADMAP.md).
+
+This is an independent project. It is not affiliated with Anthropic or OpenAI, nor with other projects named "agent-orchestrator".
+
+## Contents
+
+[Architecture](#architecture) · [Installation](#installation) · [Usage](#usage) · [Task queue](#task-queue) · [Commit policy](#commit-policy) · [Security](#security) · [Validation status](#validation-status) · [Limitations](#limitations)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  T[Task] --> B[Baseline tests]
+  B --> I[Implement<br/>Claude, file tools only]
+  I --> R[Tests<br/>bwrap sandbox]
+  R -- pass --> V[Review<br/>Codex, read-only]
+  R -- fail --> F[Fix<br/>same Claude session]
+  V -- proven defect --> F
+  F --> R
+  V -- no defect --> H[Ready for human]
 ```
-teste inițiale -> IMPLEMENT (Claude) -> TEST -> REVIEW (Codex) -> raport
-                        ^                | pică      | defect dovedit
-                        +--- FIX (max 2) +-----------+
-```
 
-Dacă testele pică, se trece direct la corecție, fără review. Un task consumă între 2 și 6 apeluri la modele, plus reluările.
+A task uses 2 to 6 model calls, plus any resumes. After two correction rounds it stops as `blocked`. A finding triggers a correction only if it has severity `medium` or higher, concrete evidence, a proposed fix and a file inside the repository.
 
-## Instalare
+| File | Role |
+|---|---|
+| `src/orch.ts` | Single-task state machine, persistence, reports, CLI |
+| `src/agents.ts` | Claude Code and Codex adapters, test sandbox, process control |
+| `src/queue.ts` | Queue validation, private clone, budgets, checkpoints, reports |
+| `src/gitpolicy.ts` | Commit identity, Conventional Commits, secret filter |
+| `schemas/` | Structured output required from the implementer and the reviewer |
 
-Necesită Node 24+, Git, `bwrap`, `claude` autentificat cu abonamentul și `codex` autentificat cu ChatGPT. Nu există dependențe npm sau build.
+State is plain JSON on disk under `runs/`, written atomically.
+
+## Installation
+
+Requirements:
+
+- Linux with [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)
+- Node.js 24.2 or newer, and Git
+- [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in with a Claude subscription
+- [Codex CLI](https://github.com/openai/codex), logged in with ChatGPT
+- Optional: [GitHub CLI](https://cli.github.com/), for the commit identity check
+
+There are no npm dependencies and no build step.
 
 ```bash
-cd ~/Projects/agent-orchestrator
-npm test          # agenți falși, nu consumă cotă
-alias orch="node $HOME/Projects/agent-orchestrator/src/orch.ts"   # opțional
+git clone https://github.com/crispy-source/agent-orchestrator.git
+cd agent-orchestrator
+npm test                                        # simulated agents, uses no AI quota
+alias orch="node $PWD/src/orch.ts"
 ```
 
-Înainte de folosire verifică în Claude Code, cu `/usage-credits`, că nu ai credite plătite active. Orchestratorul elimină cheile API din mediu și refuză loginul API, dar nu poate vedea această setare a contului.
+On Ubuntu 23.10 and newer, AppArmor may block the user namespaces `bwrap` needs. If the sandbox check fails, see [bubblewrap's notes](https://github.com/containers/bubblewrap#readme) or your distribution's documentation.
 
-## Utilizare
+Before first use, check in Claude Code (`/usage-credits`) that you have no paid extra usage enabled. The orchestrator cannot see that account setting.
+
+## Usage
 
 ```bash
-orch run --repo ~/Projects/x --test "npm test" --task-file task.md
-orch run --repo ~/Projects/x --test "npx playwright test" --image referinta.png "Aliniază antetul la referință"
+orch run --repo ~/code/app --test "npm test" --task-file task.md
+orch run --repo ~/code/app --test "npx playwright test" --image reference.png "Align the header with the reference"
 orch status [id]
-orch resume <id> [--answer "răspunsul tău"]
+orch resume <id> [--answer "your answer"]
 ```
 
-Repo-ul trebuie să nu aibă modificări necomise. Rezultatul rămâne în working tree, fără commit. Raportul, starea și logurile complete sunt în `runs/<id>/`.
+The repository must have no uncommitted changes. `run` leaves the result in the working tree **without committing**. The report, state and full logs are in `runs/<id>/`.
 
-| Stare | Exit | Ce faci |
+| State | Exit | What to do |
 |---|---|---|
-| `ready_for_human` | 0 | Citești diff-ul și decizi |
-| `blocked` | 2 | Citești motivul din raport. Nu se reia |
-| `paused` | 3 | Limită de utilizare (reiei mai târziu) sau o întrebare (`--answer`) |
+| `ready_for_human` | 0 | Read the diff and decide |
+| `blocked` | 2 | Read the reason in the report. Cannot be resumed |
+| `paused` | 3 | Usage limit (resume later) or a question (`--answer`) |
 | `interrupted` | 130 | `resume` |
-| `failed` | 1 | Rezolvi cauza, apoi `resume` |
+| `failed` | 1 | Fix the cause, then `resume` |
 
-Modelele, effort-ul, rundele și timeout-urile se schimbă în `config.json`.
+Models, reasoning effort, correction rounds and timeouts are set in [`config.json`](config.json). Change the model names to ones your plan offers.
 
-## Coada de sarcini
+To undo a `run`, restore selectively with `git restore <file>` and delete new files yourself. The report lists the base commit and every changed file.
+
+## Task queue
 
 ```bash
-orch queue run --repo ~/Projects/x coada.json
+orch queue run --repo ~/code/app queue.json
 orch queue status [qid]
 orch queue resume <qid> [--approve <id>] [--answer "..."] [--retry] [--max-calls N] [--max-minutes M]
 ```
@@ -58,134 +106,115 @@ orch queue resume <qid> [--approve <id>] [--answer "..."] [--retry] [--max-calls
   "limits": { "maxCalls": 12, "maxMinutes": 60 },
   "tasks": [
     { "id": "parse", "objective": "...", "acceptance": ["..."] },
-    { "id": "cli", "objective": "...", "acceptance": ["..."], "dependsOn": ["parse"], "requiresApproval": true, "test": "npm run test:cli" }
+    { "id": "cli", "objective": "...", "acceptance": ["..."], "dependsOn": ["parse"],
+      "requiresApproval": true, "test": "npm run test:cli", "commit": "feat(cli): add the sum command" }
   ]
 }
 ```
 
-`id`, `objective` și `acceptance` sunt obligatorii. `test` se dă o dată pentru coadă sau per sarcină. `limits` este opțional (implicit 6 apeluri per sarcină și 120 de minute). Cheile necunoscute, dependențele inexistente și ciclurile sunt refuzate înainte de orice apel. Sarcinile rulează una câte una, dependențele întâi, altfel în ordinea din fișier.
+- `id`, `objective` and `acceptance` are required. `test` is set once for the queue or per task.
+- `limits` defaults to 6 calls per task and 120 minutes.
+- Unknown keys, missing dependencies and cycles are refused before any model call.
+- Tasks run one at a time, dependencies first, otherwise in file order.
 
-### Izolare și checkpoint-uri
+### Isolation
 
-- Agenții lucrează într-o clonă privată, `runs/queues/<qid>/repo`, pe branch-ul `orch/<qid>`, fără remote. **Repo-ul tău este doar citit.** Poți lucra în el în timpul cozii.
-- Coada pornește din HEAD. Modificările necomise **nu sunt incluse** (primești avertisment).
-- După fiecare sarcină reușită se face un commit local în clonă (fără hook-uri sau semnare), iar următoarea pornește de acolo. Se comite doar exact ce a fost revizuit.
-- Fișierele ignorate de Git nu ajung în clonă. Cele necesare la teste (`node_modules`) se trec în `copy`.
-- Nu există push, fetch sau merge automat. Raportul `runs/queues/<qid>/report.md` dă comenzile de preluare.
+- Agents work in a private clone, `runs/queues/<qid>/repo`, on branch `orch/<qid>`, with no remote. **Your repository is only read**, so you can keep working in it.
+- The queue starts from HEAD. Uncommitted changes are **not** included, and you are warned.
+- Files ignored by Git are not cloned. List the ones tests need (such as `node_modules`) in `copy`.
+- The report, `runs/queues/<qid>/report.md`, gives the commands to fetch and merge the result. Nothing is fetched, merged or pushed automatically.
 
-### Politica de commit
+### Stop and resume
 
-```bash
-orch queue identity --repo ~/Projects/x     # asocierea adresei Git cu contul GitHub (doar citire)
-orch queue report [--date AAAA-LL-ZZ]       # sarcinile și commit-urile unei zile (implicit azi)
-```
+The queue stops at the first task that does not succeed. Finished tasks are never repeated.
 
-- **Un commit per sarcină**, doar după teste și review reușite. Subiectul vine din câmpul `commit` (Conventional Commits, de ex. `"fix(parser): respinge textul gol"`); implicit `feat: <prima linie din objective>`. Trailerul `Orch-Task` leagă commit-ul de sarcină.
-- **Autor:** `user.name` și `user.email` din configurația Git a repo-ului sursă. Fără ele coada nu pornește. Configurația nu este modificată.
-- **Fără commit-uri goale**, date modificate, amend, rebase sau squash.
-- **Refuzate la commit:** `.env` (nu și `.env.example`), chei și credențiale, `*.log`, `*.tmp`, `node_modules/`, `coverage/` și texte care arată ca un token sau o cheie privată. Coada devine `blocked`; `--retry` reface sarcina. Este o plasă de siguranță bazată pe tipare, **nu** un scanner complet de secrete.
-- Commit-urile nu sunt semnate, iar hook-urile nu rulează.
-- **Push, merge în branch-ul implicit și release-urile le faci tu.** Orchestratorul nu le execută.
-
-**Profilul GitHub:** un commit apare în graficul de contribuții doar dacă adresa autorului este asociată contului, iar commit-ul ajunge în branch-ul implicit (sau `gh-pages`) al unui repo care nu este fork. Commit-urile din clonă nu apar până nu le integrezi și faci push; un squash le reduce la unul.
-
-### Oprire și reluare
-
-Coada se oprește la prima sarcină care nu reușește. Sarcinile finalizate nu se repetă. Rapoartele și logurile fiecărei sarcini sunt în `runs/<qid>-<id>/`.
-
-| Cauză | Stare / exit | Reluare cu `queue resume <qid>` |
+| Cause | State / exit | `queue resume <qid>` with |
 |---|---|---|
-| Limită de utilizare | paused / 3 | fără opțiuni, mai târziu |
-| Întrebare de la implementator | paused / 3 | `--answer "..."` |
-| Sarcină cu `requiresApproval`, înainte de execuție | paused / 3 | `--approve <id>` |
-| Buget de apeluri sau de timp epuizat | paused / 3 | `--max-calls N` sau `--max-minutes M` (total, nu în plus) |
-| Ctrl+C | interrupted / 130 | fără opțiuni |
-| Eroare | failed / 1 | rezolvi cauza |
-| Sarcină `blocked` sau commit refuzat | blocked / 2 | `--retry`: încercarea veche merge în `git stash` în clonă, apoi rulare nouă |
+| Usage limit | paused / 3 | nothing, later |
+| Question from the implementer | paused / 3 | `--answer "..."` |
+| Task with `requiresApproval`, before it starts | paused / 3 | `--approve <id>` |
+| Call or time budget exhausted | paused / 3 | `--max-calls N` or `--max-minutes M` (new total) |
+| Ctrl+C | interrupted / 130 | nothing |
+| Error | failed / 1 | nothing, after fixing the cause |
+| Blocked task, or commit refused | blocked / 2 | `--retry`: the old attempt is kept in `git stash` in the clone |
 
-`maxCalls` numără toate apelurile, inclusiv cele eșuate sau întrerupte. `maxMinutes` numără timpul de rulare, fără pauzele dintre reluări, și oprește agentul în curs.
+`maxCalls` counts every call, including failed and interrupted ones. `maxMinutes` counts running time, not the pauses between resumes, and stops the agent in progress. If you edit the clone by hand, the queue refuses to commit or continue and deletes nothing.
 
-Dacă modifici manual clona, coada refuză să facă commit sau să continue și nu șterge nimic.
-
-### Exemple
+### Examples
 
 ```bash
 examples/make-demo.sh /tmp/demo-queue
-orch queue run --repo /tmp/demo-queue examples/queue.json          # 3 sarcini dependente
+orch queue run --repo /tmp/demo-queue examples/queue.json          # three dependent tasks
 ```
 
-Bucla de corecție cu modele reale și un defect controlat: `defect-claude.sh` rulează Claude real, apoi face ca textul invalid să întoarcă `0`, lucru pe care testul smoke nu îl verifică.
+The correction loop with a controlled defect: `examples/defect-claude.sh` runs the real Claude CLI, then makes invalid input return `0`, which the smoke test does not check. This spends real quota (4 calls).
 
 ```bash
 examples/make-demo.sh /tmp/demo-defect
 mkdir /tmp/defect-bin && ln -s "$PWD/examples/defect-claude.sh" /tmp/defect-bin/claude
 export REAL_CLAUDE="$(command -v claude)" DEFECT_MARKER=/tmp/defect-bin/planted
-PATH=/tmp/defect-bin:$PATH orch queue run --repo /tmp/demo-defect examples/queue-defect.json   # se oprește: 2/2 apeluri
+PATH=/tmp/defect-bin:$PATH orch queue run --repo /tmp/demo-defect examples/queue-defect.json   # stops at 2/2 calls
 PATH=/tmp/defect-bin:$PATH orch queue resume <qid> --max-calls 4
 ```
 
-Rulare din 26 dec. 2026: Codex a prins defectul (`high`), Claude l-a corectat, re-review-ul nu a mai cerut corecții (o observație `low`). 4 apeluri, 103 s activ, repo sursă neschimbat. Este o singură rulare.
-
-## Permisiuni
-
-- **Claude** are doar unelte de fișiere, limitate la repo (`--restricted`), fără shell și fără servere MCP.
-- **Codex** rulează cu `--sandbox read-only`, fără configurația, regulile și serverele MCP personale. Un hash verifică după review că fișierele nu s-au schimbat.
-- **Comanda de test** o dai tu. Rulează în `bwrap` fără rețea, cu `$HOME` ascuns (în afară de repo, `~/.nvm` și browserele Playwright) și `.git` read-only. Serverele pe `127.0.0.1` funcționează. Instalează dependențele dinainte.
-- Nu există push, merge sau deploy și nici trecere automată la alt model. `run` nu face commit; coada face commit doar în clona ei.
-
-## Vizual
-
-Imaginile date cu `--image` ajung la ambii agenți. Capturile și testele de regresie se fac cu Playwright, prin comanda de test. Raportul păstrează aprobarea artistică în așteptare, indiferent de teste.
-
-## Demo și comparația cu fluxul manual
+## Commit policy
 
 ```bash
-examples/make-demo.sh /tmp/demo-auto
-orch run --repo /tmp/demo-auto --test "npm test" --task-file examples/task.md
+orch queue identity --repo ~/code/app       # is the Git email linked to your GitHub account? (read-only)
+orch queue report [--date YYYY-MM-DD]       # tasks and commits of one day (default: today)
 ```
 
-| Același task (`examples/task.md`) | Timp total | Apeluri | Tokeni in / cache / out | Intervenții |
-|---|---|---|---|---|
-| Orchestrator, 26 dec. 2026 | 33 s | 2 | 20017 / 54006 / 3276 | 0 |
-| Manual | *de măsurat* | | | |
+- One commit per queue task, only after tests and review succeed. The subject comes from the task's `commit` field (Conventional Commits); the default is `feat: <first line of objective>`.
+- The author is `user.name` and `user.email` from your Git configuration, which is never modified. Without them the queue does not start.
+- No empty commits, no amend, rebase or squash.
+- `.env` files, keys, credential files, logs, temporary files, `node_modules/`, `coverage/` and token-looking text block the commit. This is a pattern-based safety net, **not** a full secret scanner.
+- Commits are unsigned and hooks do not run.
 
-Pentru rândul manual creează alt repo cu `make-demo.sh`, fă același task cu copy-paste între agenți, cu aceleași modele, și cronometrează. Este o singură rulare pe un task mic, nu o estimare generală.
+## Security
 
-## Context Mode și RTK: testate, neintegrate (26 dec. 2026)
+| Component | Restriction |
+|---|---|
+| Claude (implementer) | File tools only, confined to the repository (`--restricted`); no shell, no MCP servers; project settings and hooks ignored |
+| Codex (reviewer) | `--sandbox read-only`; personal config and rules ignored; a hash verifies the working tree did not change |
+| Test command | `bwrap`: no network, home directory hidden (except the repository, `~/.nvm` and Playwright browsers), system and `.git` read-only |
 
-Demo-ul și `examples/task.md`, aceleași modele, două rulări per variantă. Toate cele șase implementări au trecut 31 de cazuri `parseDuration` verificate separat.
+Use it only on repositories you trust. Read [SECURITY.md](SECURITY.md) for what these restrictions do **not** cover.
 
-| Rulare | Intrare necache | Cache creat | Cache citit | Ieșire | Apeluri | Timp | Output unelte Claude / Codex |
-|---|---|---|---|---|---|---|---|
-| A1 actual | 13498 | 4919 | 40546 | 3250 | 2 | 32 s | 2,1 / 3,2 KB |
-| A2 actual | 14202 | 5171 | 54092 | 3458 | 2 | 34 s | 2,1 / 4,2 KB |
-| B1 Context Mode 2.2.25 | 14862 | 5187 | 58258 | 3336 | 2 | 36 s | 2,1 / 6,0 KB |
-| B2 Context Mode 2.2.25 | 15006 | 5197 | 58329 | 3206 | 2 | 35 s | 2,1 / 6,0 KB |
-| C1 RTK 1.4.0 (`rtk-oss`, reviewer) | 3433 | 4955 | 65391 | 3221 | 2 | 33 s | 2,1 / 6,1 KB |
-| C2 RTK 1.4.0 (`rtk-oss`, reviewer) | 14615 | 4735 | 54140 | 3046 | 2 | 34 s | 2,1 / 5,7 KB |
+## Validation status
 
-Review pe un diff cu trei defecte plantate, o rulare per variantă: toate au găsit toate trei.
+The automated suite (33 tests) uses **simulated agents**. It covers the state machine, resume, budgets, dependencies, sandbox restrictions and the commit policy. It says nothing about model quality.
 
-- **Context Mode:** ambele CLI îl pot apela (smoke test), dar în benchmark nu l-a folosit niciunul. Fără `ctx_execute` și fără hook-uri nu are ce economisi. Nu am testat varianta cu ele: `ctx_execute` rulează cod arbitrar.
-- **RTK:** `git diff` compactat a tăiat linii, inclusiv zona cu defectele. Reviewerul a cerut apoi și diff-ul integral, deci a citit 20 KB față de 8 KB. `rtk test` a pierdut numele testului picat și cauza, iar `recall` nu a păstrat nimic pe disc read-only.
-- **Serena, QMD, ast-grep:** neinstalate. Pe un proiect de două fișiere nu au ce demonstra. `rg` era deja folosit de Codex.
+Checked with **real models** on 26 December 2026 (Claude Code 2.1.358 with `sonnet`, Codex CLI 0.180.0 with `gpt-6.2-sol`), on a small demo project:
 
-Concluzia este doar pentru taskuri mici. Cu două rulări și variație de 25% în A, diferențele mici nu pot fi măsurate. Merită reevaluat când outputul uneltelor ajunge la zeci de KB; `node examples/measure.mjs runs/<id>` arată asta. Un server MCP trebuie pus în `bwrap` propriu, pentru că `--sandbox read-only` al Codex nu a fost verificat ca acoperindu-l.
+| Scenario | Result |
+|---|---|
+| Single task: implement, test, review | 2 calls, 33 s |
+| One-task queue with a planted defect (v0.1.2): review, budget stop, resume, fix, re-review | 4 calls, 103 s of active time |
 
-## Limitări
+Each is a single run, not a benchmark. More notes in [docs/evaluations.md](docs/evaluations.md).
 
-- Dacă Claude respinge un finding fără să modifice nimic, rularea se oprește ca `blocked`, cu explicația lui.
-- Logurile de test lungi ajung trunchiate în prompt, cu marcaj. Copia integrală din `runs/<id>/inputs/` poate fi citită de implementator.
-- Limita de utilizare este recunoscută după textul erorii. Un mesaj necunoscut dă `failed`, care se poate relua la fel.
-- Fișierele ignorate de Git nu apar în diff, raport sau verificarea prin hash.
-- Claude nu poate instala pachete sau rula comenzi.
-- Coada nu tratează submodulele și Git LFS.
-- După `kill -9` asupra orchestratorului, agentul pornit poate continua să ruleze. Verifică procesele `claude` / `codex` înainte de reluare.
+**Not yet validated with real models:**
 
-## Rollback
+- A queue with several dependent tasks
+- A real usage-limit response (limits are recognised by error text)
+- A question from the implementer, approval gates, `--retry`
+- Interrupting and resuming, and the total duration limit
+- `--image` design references
+- v0.1.3 commit checkpoints (identity, subjects, secret filter)
 
-Pentru o coadă neintegrată nu ai nimic de anulat în repo-ul tău; șterge `runs/queues/<qid>/`.
+## Limitations
 
-După `run`, în repo-ul țintă, raportul dă commit-ul de bază și fișierele modificate. Restaurează selectiv cu `git restore <fișier>` și șterge manual fișierele noi, marcate cu `?`.
+- Linux only. Sequential only. Claude Code and Codex only.
+- CLI output and reports are in Romanian.
+- Claude cannot run commands or install packages. Install dependencies beforehand.
+- If Claude rejects a finding without changing anything, the run stops as `blocked`.
+- An unrecognised usage-limit message ends as `failed`, which can be resumed.
+- Files ignored by Git do not appear in diffs, reports or hash checks.
+- Submodules and Git LFS are not handled.
+- After `kill -9` on the orchestrator, the agent process may keep running. Check before resuming.
 
-Orchestratorul nu modifică nicio configurație globală. Pentru dezinstalare șterge directorul `~/Projects/agent-orchestrator` și alias-ul, dacă l-ai adăugat.
+## Contributing and project files
+
+[CHANGELOG](CHANGELOG.md) · [ROADMAP](ROADMAP.md) · [SECURITY](SECURITY.md) · [LICENSE](LICENSE)
+
+Run `npm test` before proposing a change. The tests need `bwrap` and no credentials.
