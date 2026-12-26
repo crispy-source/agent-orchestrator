@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings"],
+  "properties": {
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "line", "problem", "evidence", "correction"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+          "file": { "type": "string", "description": "Path relative to the repository root" },
+          "line": { "type": "integer" },
+          "problem": { "type": "string" },
+          "evidence": { "type": "string", "description": "Concrete input or code path that shows the defect" },
+          "correction": { "type": "string", "description": "Specific change that fixes it" }
+        }
+      }
+    }
+  }
+}

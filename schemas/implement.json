@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "question"],
+  "properties": {
+    "status": { "type": "string", "enum": ["done", "needs_decision"] },
+    "summary": { "type": "string", "description": "What changed and why, at most 5 sentences" },
+    "question": { "type": "string", "description": "The decision needed from the human, or an empty string" }
+  }
+}

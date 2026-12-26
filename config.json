@@ -1,0 +1,9 @@
+{
+  "claudeModel": "sonnet",
+  "codexModel": "gpt-6.2-sol",
+  "codexEffort": "medium",
+  "maxFixRounds": 2,
+  "agentTimeoutMinutes": 20,
+  "testTimeoutMinutes": 10,
+  "logExcerptLines": 150
+}
