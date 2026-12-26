@@ -1,7 +1,7 @@
 {
   "name": "agent-orchestrator",
   "version": "0.1.3",
-  "description": "Claude Code implements, sandboxed tests run, Codex reviews: an unattended task queue with budgets",
+  "description": "Autonomous, review-gated task execution for AI coding agents",
   "license": "MIT",
   "private": true,
   "type": "module",

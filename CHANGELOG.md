@@ -22,5 +22,5 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0, min
 ## [0.1.1] - 2026-12-26
 
 ### Added
-- Single-task loop: Claude Code implements, tests run in a `bwrap` sandbox, Codex reviews read-only, at most two correction rounds.
+- Single-task loop: implementation, tests in a `bwrap` sandbox, independent read-only review, at most two correction rounds.
 - Persistent state, resume, reports, usage-limit pause.

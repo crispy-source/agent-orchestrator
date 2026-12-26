@@ -7,13 +7,15 @@
 ![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
 
-Hand over a task once. [Claude Code](https://docs.claude.com/en/docs/claude-code) implements it, your tests run in a sandbox, [Codex](https://github.com/openai/codex) reviews it read-only, and proven defects go back to Claude for at most two correction rounds. A queue runs several dependent tasks unattended, in a private clone, with call and time budgets.
+**Autonomous, review-gated task execution for AI coding agents.**
 
-It drives the official CLIs with your subscription logins (Claude and ChatGPT). API keys are removed from the agents' environment and an API-key login is refused.
+Hand over a task once. An implementer agent writes the change, your tests run in a sandbox, an independent reviewer audits it read-only, and proven defects return to the implementer for at most two correction rounds. A queue runs dependent tasks unattended, in an isolated clone, with call and time budgets.
+
+It works through official vendor CLIs signed in with your existing subscriptions. API keys are removed from the agents' environment and an API-key login is refused. See [requirements](#installation) for the supported tools.
 
 > **Language note:** this documentation is in English, but CLI messages, reports and the agents' written summaries are currently in **Romanian**. See the [roadmap](ROADMAP.md).
 
-This is an independent project. It is not affiliated with Anthropic or OpenAI, nor with other projects named "agent-orchestrator".
+This is an independent project. It is not affiliated with any AI vendor, nor with other projects named "agent-orchestrator".
 
 ## Contents
 
@@ -24,10 +26,10 @@ This is an independent project. It is not affiliated with Anthropic or OpenAI, n
 ```mermaid
 flowchart LR
   T[Task] --> B[Baseline tests]
-  B --> I[Implement<br/>Claude, file tools only]
+  B --> I[Implement<br/>file tools only]
   I --> R[Tests<br/>bwrap sandbox]
-  R -- pass --> V[Review<br/>Codex, read-only]
-  R -- fail --> F[Fix<br/>same Claude session]
+  R -- pass --> V[Independent review<br/>read-only]
+  R -- fail --> F[Fix<br/>same implementer session]
   V -- proven defect --> F
   F --> R
   V -- no defect --> H[Ready for human]
@@ -38,7 +40,7 @@ A task uses 2 to 6 model calls, plus any resumes. After two correction rounds it
 | File | Role |
 |---|---|
 | `src/orch.ts` | Single-task state machine, persistence, reports, CLI |
-| `src/agents.ts` | Claude Code and Codex adapters, test sandbox, process control |
+| `src/agents.ts` | Agent adapters, test sandbox, process control |
 | `src/queue.ts` | Queue validation, private clone, budgets, checkpoints, reports |
 | `src/gitpolicy.ts` | Commit identity, Conventional Commits, secret filter |
 | `schemas/` | Structured output required from the implementer and the reviewer |
@@ -51,8 +53,8 @@ Requirements:
 
 - Linux with [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)
 - Node.js 24.2 or newer, and Git
-- [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in with a Claude subscription
-- [Codex CLI](https://github.com/openai/codex), logged in with ChatGPT
+- Implementer: [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in with a Claude subscription
+- Reviewer: [Codex CLI](https://github.com/openai/codex), logged in with ChatGPT
 - Optional: [GitHub CLI](https://cli.github.com/), for the commit identity check
 
 There are no npm dependencies and no build step.
@@ -66,7 +68,7 @@ alias orch="node $PWD/src/orch.ts"
 
 On Ubuntu 23.10 and newer, AppArmor may block the user namespaces `bwrap` needs. If the sandbox check fails, see [bubblewrap's notes](https://github.com/containers/bubblewrap#readme) or your distribution's documentation.
 
-Before first use, check in Claude Code (`/usage-credits`) that you have no paid extra usage enabled. The orchestrator cannot see that account setting.
+Before first use, check in the implementer CLI (`/usage-credits`) that you have no paid extra usage enabled. The orchestrator cannot see that account setting.
 
 ## Usage
 
@@ -147,7 +149,7 @@ examples/make-demo.sh /tmp/demo-queue
 orch queue run --repo /tmp/demo-queue examples/queue.json          # three dependent tasks
 ```
 
-The correction loop with a controlled defect: `examples/defect-claude.sh` runs the real Claude CLI, then makes invalid input return `0`, which the smoke test does not check. This spends real quota (4 calls).
+The correction loop with a controlled defect: `examples/defect-claude.sh` runs the real implementer CLI, then makes invalid input return `0`, which the smoke test does not check. This spends real quota (4 calls).
 
 ```bash
 examples/make-demo.sh /tmp/demo-defect
@@ -174,8 +176,8 @@ orch queue report [--date YYYY-MM-DD]       # tasks and commits of one day (defa
 
 | Component | Restriction |
 |---|---|
-| Claude (implementer) | File tools only, confined to the repository (`--restricted`); no shell, no MCP servers; project settings and hooks ignored |
-| Codex (reviewer) | `--sandbox read-only`; personal config and rules ignored; a hash verifies the working tree did not change |
+| Implementer | File tools only, confined to the repository (`--restricted`); no shell, no MCP servers; project settings and hooks ignored |
+| Reviewer | `--sandbox read-only`; personal config and rules ignored; a hash verifies the working tree did not change |
 | Test command | `bwrap`: no network, home directory hidden (except the repository, `~/.nvm` and Playwright browsers), system and `.git` read-only |
 
 Use it only on repositories you trust. Read [SECURITY.md](SECURITY.md) for what these restrictions do **not** cover.
@@ -204,10 +206,10 @@ Each is a single run, not a benchmark. More notes in [docs/evaluations.md](docs/
 
 ## Limitations
 
-- Linux only. Sequential only. Claude Code and Codex only.
+- Linux only. Sequential only. One supported tool per role (see [requirements](#installation)).
 - CLI output and reports are in Romanian.
-- Claude cannot run commands or install packages. Install dependencies beforehand.
-- If Claude rejects a finding without changing anything, the run stops as `blocked`.
+- The implementer cannot run commands or install packages. Install dependencies beforehand.
+- If the implementer rejects a finding without changing anything, the run stops as `blocked`.
 - An unrecognised usage-limit message ends as `failed`, which can be resumed.
 - Files ignored by Git do not appear in diffs, reports or hash checks.
 - Submodules and Git LFS are not handled.
