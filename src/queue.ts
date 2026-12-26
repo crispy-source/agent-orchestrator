@@ -1,21 +1,22 @@
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, isAbsolute, join, normalize } from 'node:path';
 import { interrupt } from './agents.ts';
+import { author, forbidden, githubAssociation, isConventional, type Author } from './gitpolicy.ts';
 import { drive, git, isActionable, load, newRun, preflight, RUNS, treeHash, type State } from './orch.ts';
 
 const QUEUES = join(RUNS, 'queues');
 const EXIT = { done: 0, failed: 1, blocked: 2, paused: 3, interrupted: 130, running: 1 };
-/** Checkpoints are local and mechanical: no user hooks, signing or identity. */
-const COMMIT = ['-c', 'user.name=orchestrator', '-c', 'user.email=orchestrator@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
+/** Checkpoints are local: no user hooks or signing. The author is the user's configured identity. */
+const COMMIT = ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
 
-type Task = { id: string; objective: string; acceptance: string[]; dependsOn: string[]; requiresApproval: boolean; test: string };
-type Item = Task & { done: boolean; approved: boolean; runs: string[]; commit?: string };
+type Task = { id: string; objective: string; acceptance: string[]; dependsOn: string[]; requiresApproval: boolean; test: string; commit: string };
+type Item = Task & { done: boolean; approved: boolean; runs: string[]; sha?: string; doneAt?: string };
 type Limits = { maxCalls: number; maxMinutes: number };
 type Queue = {
   id: string; source: string; repo: string; branch: string; base: string; head: string; pid: number; createdAt: string;
-  status: keyof typeof EXIT; reason: string; next: string; warnings: string[]; limits: Limits; tasks: Item[]; seconds: number;
+  status: keyof typeof EXIT; reason: string; next: string; warnings: string[]; limits: Limits; tasks: Item[]; seconds: number; author: Author;
 };
-type Flags = { repo?: string; approve?: string; answer?: string; retry?: boolean; 'max-calls'?: string; 'max-minutes'?: string };
+type Flags = { repo?: string; approve?: string; answer?: string; retry?: boolean; date?: string; 'max-calls'?: string; 'max-minutes'?: string };
 
 class Halt extends Error {
   status: Queue['status']; next: string;
@@ -76,7 +77,7 @@ function parse(file: string): { tasks: Task[]; limits: Limits; copy: string[] } 
   onlyKeys(spec, ['test', 'copy', 'limits', 'tasks'], 'Fișierul cozii');
   if (!Array.isArray(spec.tasks) || !spec.tasks.length) throw new Error('"tasks" trebuie să fie o listă nevidă');
   const tasks: Task[] = spec.tasks.map((t: any, i: number) => {
-    onlyKeys(t, ['id', 'objective', 'acceptance', 'dependsOn', 'requiresApproval', 'test'], `Sarcina ${i + 1}`);
+    onlyKeys(t, ['id', 'objective', 'acceptance', 'dependsOn', 'requiresApproval', 'test', 'commit'], `Sarcina ${i + 1}`);
     const { id, objective, acceptance, dependsOn = [], requiresApproval = false, test = spec.test } = t;
     if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/.test(id)) throw new Error(`Sarcina ${i + 1}: "id" invalid (litere, cifre, - și _)`);
     if (!isText(objective)) throw new Error(`${id}: lipsește "objective"`);
@@ -84,7 +85,9 @@ function parse(file: string): { tasks: Task[]; limits: Limits; copy: string[] } 
     if (!isTextList(dependsOn)) throw new Error(`${id}: "dependsOn" trebuie să fie o listă de ID-uri`);
     if (typeof requiresApproval !== 'boolean') throw new Error(`${id}: "requiresApproval" trebuie să fie true sau false`);
     if (!isText(test)) throw new Error(`${id}: lipsește comanda "test"`);
-    return { id, objective, acceptance, dependsOn, requiresApproval, test };
+    const commit = t.commit ?? `feat: ${objective.split('\n')[0].slice(0, 72).trim()}`;
+    if (!isText(commit) || commit.includes('\n') || !isConventional(commit)) throw new Error(`${id}: "commit" trebuie să fie un subiect Conventional Commits, de ex. "fix(parser): respinge textul gol"`);
+    return { id, objective, acceptance, dependsOn, requiresApproval, test, commit };
   });
   const ids = new Set(tasks.map((t) => t.id));
   if (ids.size !== tasks.length) throw new Error('ID-urile sarcinilor trebuie să fie unice');
@@ -118,6 +121,7 @@ function create(repoArg: string, file: string): Queue {
     try { git(source, 'check-ignore', '-q', p); } catch { throw new Error(`"copy": ${p} nu este ignorat de Git`); }
     if (!existsSync(join(source, p))) throw new Error(`"copy": ${p} nu există în repo`);
   }
+  const identity = author(source);
   preflight(source);
   const id = `q${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}-${process.pid}`;
   const repo = join(dirOf(id), 'repo'), branch = `orch/${id}`;
@@ -129,7 +133,7 @@ function create(repoArg: string, file: string): Queue {
   if (!clean(repo)) throw new Error(`Clona nu este curată după copiere. Verifică .gitignore: ${repo}`);
   const warnings = clean(source) ? [] : ['Repo-ul sursă avea modificări necomise. Coada pornește din HEAD și NU le include.'];
   const q: Queue = { id, source, repo, branch, base, head: base, pid: process.pid, createdAt: new Date().toISOString(),
-    status: 'running', reason: '', next: '', warnings, limits, seconds: 0, tasks: tasks.map((t) => ({ ...t, done: false, approved: false, runs: [] })) };
+    status: 'running', reason: '', next: '', warnings, limits, seconds: 0, author: identity, tasks: tasks.map((t) => ({ ...t, done: false, approved: false, runs: [] })) };
   save(q);
   return q;
 }
@@ -151,14 +155,21 @@ const timeReason = (q: Queue) => `Durata totală de ${q.limits.maxMinutes} minut
 function checkpoint(q: Queue, t: Item, s: State) {
   if (treeHash(s) !== s.reviewedHash) throw new Halt('failed', `${t.id}: clona s-a schimbat după review. Nu fac commit: ${q.repo}`);
   git(q.repo, 'add', '-A');
-  git(q.repo, ...COMMIT, 'commit', '-q', '--no-verify', '--allow-empty', '-m', `orch: ${t.id}: ${t.objective.split('\n')[0].slice(0, 60)}\n\nOrch-Task: ${q.id}/${t.id}`);
+  const unsafe = forbidden(q.repo);
+  if (unsafe.length) {
+    git(q.repo, 'reset', '-q');
+    throw new Halt('blocked', `${t.id}: nu fac commit: ${unsafe.join(', ')}. Vezi ${q.repo}`, '--retry');
+  }
+  if (clean(q.repo)) return finish(q, t);
+  const identity = ['-c', `user.name=${q.author.name}`, '-c', `user.email=${q.author.email}`];
+  git(q.repo, ...identity, ...COMMIT, 'commit', '-q', '--no-verify', '-m', `${t.commit}\n\nOrch-Task: ${q.id}/${t.id}`);
   finish(q, t, headOf(q.repo));
 }
-function finish(q: Queue, t: Item, commit: string) {
-  Object.assign(t, { done: true, commit });
-  q.head = commit;
+function finish(q: Queue, t: Item, sha?: string) {
+  Object.assign(t, { done: true, sha, doneAt: new Date().toISOString() });
+  q.head = sha ?? q.head;
   save(q);
-  console.log(`[${q.id}] ${t.id}: checkpoint ${commit.slice(0, 10)}`);
+  console.log(`[${q.id}] ${t.id}: ${sha ? `checkpoint ${sha.slice(0, 10)}` : 'fără modificări de comis'}`);
 }
 
 async function runTask(q: Queue, t: Item, flags: Flags) {
@@ -171,10 +182,10 @@ async function runTask(q: Queue, t: Item, flags: Flags) {
   if (t.requiresApproval && !t.approved) throw new Halt('paused', `Sarcina ${t.id} necesită aprobare explicită: ${t.objective}`, `--approve ${t.id}`);
 
   let s = stateOf(t.runs.at(-1));
-  if (s?.status === 'ready_for_human') return checkpoint(q, t, s);
-  if (s?.status === 'blocked') {
-    if (!flags.retry) throw new Halt('blocked', `${t.id}: ${s.reason}`, '--retry');
-    git(q.repo, ...COMMIT, 'stash', 'push', '-q', '-u', '-m', `blocked attempt ${s.id}`);
+  if (s?.status === 'ready_for_human' && !flags.retry) return checkpoint(q, t, s);
+  if (s?.status === 'blocked' && !flags.retry) throw new Halt('blocked', `${t.id}: ${s.reason}`, '--retry');
+  if (s && flags.retry) {
+    git(q.repo, '-c', `user.name=${q.author.name}`, '-c', `user.email=${q.author.email}`, ...COMMIT, 'stash', 'push', '-q', '-u', '-m', `blocked attempt ${s.id}`);
     flags.retry = false;
     s = undefined;
   }
@@ -221,7 +232,7 @@ function report(q: Queue) {
   const rows = q.tasks.map((t) => {
     const runs = runsOf(t), last = runs.at(-1), history = runs.flatMap((s) => s.history);
     const status = t.done ? 'finalizată' : last ? last.status : 'neîncepută';
-    return `| ${t.id} | ${t.dependsOn.join(', ') || '-'} | ${status} | ${t.commit?.slice(0, 10) ?? '-'} | ${last?.round ?? 0} | ${history.filter((h) => h.model).length} | ${history.reduce((n, h) => n + h.seconds, 0).toFixed(1)}s | ${tokens(runs)} | ${last ? `../../${last.id}/report.md` : '-'} |`;
+    return `| ${t.id} | ${t.dependsOn.join(', ') || '-'} | ${status} | ${t.sha?.slice(0, 10) ?? '-'} | ${last?.round ?? 0} | ${history.filter((h) => h.model).length} | ${history.reduce((n, h) => n + h.seconds, 0).toFixed(1)}s | ${tokens(runs)} | ${last ? `../../${last.id}/report.md` : '-'} |`;
   });
   const notes = q.tasks.flatMap((t) => {
     const s = runsOf(t).at(-1);
@@ -238,6 +249,7 @@ ${q.reason ? `\n**Motiv:** ${q.reason}\n` : ''}${q.status === 'done' ? '' : `\nC
 - Tokeni (in / cache / out): ${tokens(q.tasks.flatMap(runsOf))}
 - Repo sursă: ${q.source} (bază ${q.base.slice(0, 10)}, nemodificat de orchestrator)
 - Clonă de lucru: ${q.repo} (branch ${q.branch})
+- Autor commit-uri: ${q.author.name} <${q.author.email}>
 
 | Sarcină | Depinde de | Stare | Commit | Runde | Apeluri | Timp | Tokeni | Raport |
 |---|---|---|---|---|---|---|---|---|
@@ -255,6 +267,25 @@ git -C ${q.source} merge ${q.branch}
 \`\`\`
 ${q.status === 'done' ? '' : 'Coada nu este completă: branch-ul conține doar sarcinile finalizate.'}` : 'Nicio sarcină finalizată.'}
 `);
+}
+
+/** Tasks finished on one local day, with their commits. Built from the queue files and the clones. */
+function daily(date: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('--date trebuie să fie AAAA-LL-ZZ');
+  const queues = existsSync(QUEUES) ? readdirSync(QUEUES).filter((d) => existsSync(join(QUEUES, d, 'queue.json'))).sort().map(read) : [];
+  const rows = queues.flatMap((q) => q.tasks.filter((t) => t.doneAt && new Date(t.doneAt).toLocaleDateString('sv') === date).map((t) => {
+    let integrated = '-';
+    if (t.sha) try { git(q.source, 'merge-base', '--is-ancestor', t.sha, 'HEAD'); integrated = 'da'; } catch { integrated = 'nu'; }
+    return `| ${basename(q.source)} | ${q.id} | ${t.id} | ${t.sha?.slice(0, 10) ?? 'fără commit'} | ${t.commit.replaceAll('|', '\\|')} | ${integrated} |`;
+  }));
+  return `# Raport zilnic ${date}
+
+Sarcini finalizate: ${rows.length}
+${rows.length ? `
+| Repo | Coadă | Sarcină | Commit | Subiect | În HEAD-ul sursei |
+|---|---|---|---|---|---|
+${rows.join('\n')}
+` : ''}`;
 }
 
 async function execute(q: Queue, flags: Flags) {
@@ -282,6 +313,11 @@ async function execute(q: Queue, flags: Flags) {
 }
 
 export async function queueMain(sub: string | undefined, target: string | undefined, flags: Flags, usage: string) {
+  if (sub === 'report') return console.log(daily(flags.date ?? new Date().toLocaleDateString('sv')));
+  if (sub === 'identity' && flags.repo) {
+    const { name, email } = author(flags.repo);
+    return console.log(`Autor configurat: ${name} <${email}>\nGitHub: ${githubAssociation(email)}`);
+  }
   if (sub === 'status') {
     const ids = target ? [target] : existsSync(QUEUES) ? readdirSync(QUEUES).filter((d) => existsSync(join(QUEUES, d, 'queue.json'))).sort() : [];
     for (const q of ids.map(read)) {
@@ -312,7 +348,7 @@ export async function queueMain(sub: string | undefined, target: string | undefi
       t.approved = true;
     }
     if (flags.answer && !s?.question) throw new Error('Coada nu așteaptă un răspuns');
-    if (flags.retry && s?.status !== 'blocked') throw new Error('--retry este doar pentru o sarcină blocată');
+    if (flags.retry && q.status !== 'blocked' && s?.status !== 'blocked') throw new Error('--retry este doar pentru o sarcină blocată');
     if (flags['max-calls']) q.limits.maxCalls = positive(flags['max-calls'], '--max-calls', true);
     if (flags['max-minutes']) q.limits.maxMinutes = positive(flags['max-minutes'], '--max-minutes');
     await execute(q, flags);

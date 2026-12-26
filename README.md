@@ -1,4 +1,4 @@
-# Agent Orchestrator v0.1.2
+# Agent Orchestrator v0.1.3
 
 Trimiți un task o singură dată. Claude Code implementează, testele rulează în sandbox, Codex face review read-only, iar defectele dovedite se întorc la Claude pentru cel mult două runde de corecție. Mai multe taskuri cu dependențe se pot rula consecutiv dintr-o [coadă](#coada-de-sarcini).
 
@@ -73,6 +73,22 @@ orch queue resume <qid> [--approve <id>] [--answer "..."] [--retry] [--max-calls
 - Fișierele ignorate de Git nu ajung în clonă. Cele necesare la teste (`node_modules`) se trec în `copy`.
 - Nu există push, fetch sau merge automat. Raportul `runs/queues/<qid>/report.md` dă comenzile de preluare.
 
+### Politica de commit
+
+```bash
+orch queue identity --repo ~/Projects/x     # asocierea adresei Git cu contul GitHub (doar citire)
+orch queue report [--date AAAA-LL-ZZ]       # sarcinile și commit-urile unei zile (implicit azi)
+```
+
+- **Un commit per sarcină**, doar după teste și review reușite. Subiectul vine din câmpul `commit` (Conventional Commits, de ex. `"fix(parser): respinge textul gol"`); implicit `feat: <prima linie din objective>`. Trailerul `Orch-Task` leagă commit-ul de sarcină.
+- **Autor:** `user.name` și `user.email` din configurația Git a repo-ului sursă. Fără ele coada nu pornește. Configurația nu este modificată.
+- **Fără commit-uri goale**, date modificate, amend, rebase sau squash.
+- **Refuzate la commit:** `.env` (nu și `.env.example`), chei și credențiale, `*.log`, `*.tmp`, `node_modules/`, `coverage/` și texte care arată ca un token sau o cheie privată. Coada devine `blocked`; `--retry` reface sarcina. Este o plasă de siguranță bazată pe tipare, **nu** un scanner complet de secrete.
+- Commit-urile nu sunt semnate, iar hook-urile nu rulează.
+- **Push, merge în branch-ul implicit și release-urile le faci tu.** Orchestratorul nu le execută.
+
+**Profilul GitHub:** un commit apare în graficul de contribuții doar dacă adresa autorului este asociată contului, iar commit-ul ajunge în branch-ul implicit (sau `gh-pages`) al unui repo care nu este fork. Commit-urile din clonă nu apar până nu le integrezi și faci push; un squash le reduce la unul.
+
 ### Oprire și reluare
 
 Coada se oprește la prima sarcină care nu reușește. Sarcinile finalizate nu se repetă. Rapoartele și logurile fiecărei sarcini sunt în `runs/<qid>-<id>/`.
@@ -85,7 +101,7 @@ Coada se oprește la prima sarcină care nu reușește. Sarcinile finalizate nu 
 | Buget de apeluri sau de timp epuizat | paused / 3 | `--max-calls N` sau `--max-minutes M` (total, nu în plus) |
 | Ctrl+C | interrupted / 130 | fără opțiuni |
 | Eroare | failed / 1 | rezolvi cauza |
-| Sarcină `blocked` | blocked / 2 | `--retry`: încercarea veche merge în `git stash` în clonă, apoi rulare nouă |
+| Sarcină `blocked` sau commit refuzat | blocked / 2 | `--retry`: încercarea veche merge în `git stash` în clonă, apoi rulare nouă |
 
 `maxCalls` numără toate apelurile, inclusiv cele eșuate sau întrerupte. `maxMinutes` numără timpul de rulare, fără pauzele dintre reluări, și oprește agentul în curs.
 

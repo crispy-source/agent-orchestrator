@@ -26,8 +26,8 @@ function setup(t: TestContext, spec: object, claude: object[], codex: object[] =
   writeFileSync(join(repo, 'seed.txt'), 'seed\n');
   writeFileSync(join(repo, '.gitignore'), 'deps/\n');
   const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...a], { encoding: 'utf8' });
-  git(repo, 'init', '-q'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: dir, ORCH_RUNS_DIR: runs };
+  git(repo, 'init', '-q'); git(repo, 'config', 'user.name', 'Dev'); git(repo, 'config', 'user.email', 'dev@example.com'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: dir, ORCH_RUNS_DIR: runs };
   const start = (...args: string[]) => {
     const child = spawn(process.execPath, [ORCH, ...args], { env });
     let out = '';
@@ -57,7 +57,8 @@ test('three dependent tasks run in order, one checkpoint each; the source reposi
   const r = await e.run();
   assert.equal(r.code, 0, r.out);
   assert.equal(e.names(), 'claude codex claude codex claude codex');
-  assert.deepEqual(e.subjects(), ['init', 'orch: a: Create a', 'orch: b: Create b', 'orch: c: Create c']);
+  assert.deepEqual(e.subjects(), ['init', 'feat: Create a', 'feat: Create b', 'feat: Create c']);
+  assert.equal(e.git(e.clone(), 'log', '-1', '--format=%an <%ae>|%cn <%ce>').trim(), 'Dev <dev@example.com>|Dev <dev@example.com>');
   assert.equal(e.snapshot(), before);
   assert.ok(!existsSync(join(e.repo, 'a')));
   assert.equal(e.git(e.clone(), 'remote').trim(), '');
@@ -125,7 +126,7 @@ test('a crash around a checkpoint is recovered without new calls or a second com
   assert.equal((await e.run()).code, 3);
   const forget = () => {
     const q = e.queue();
-    Object.assign(q.tasks[0], { done: false, commit: undefined });
+    Object.assign(q.tasks[0], { done: false, sha: undefined });
     q.head = q.base;
     writeFileSync(join(e.queues, e.id(), 'queue.json'), JSON.stringify(q));
   };
@@ -135,7 +136,7 @@ test('a crash around a checkpoint is recovered without new calls or a second com
   e.git(e.clone(), 'reset', '-q', 'HEAD^');
   assert.equal((await e.resume('--approve', 'b')).code, 0);
   assert.equal(e.names(), 'claude codex claude codex');
-  assert.deepEqual(e.subjects(), ['init', 'orch: a: Create a', 'orch: b: Create b']);
+  assert.deepEqual(e.subjects(), ['init', 'feat: Create a', 'feat: Create b']);
 });
 
 test('a task that requires approval does not start without it', async (t) => {
@@ -209,4 +210,57 @@ test('manual changes in the clone are never committed or overwritten', async (t)
   assert.match(r.out, /necomise înainte de b/);
   assert.equal(readFileSync(join(e.clone(), 'manual'), 'utf8'), 'mine\n');
   assert.equal(e.calls().length, 2);
+});
+
+test('commit subjects follow Conventional Commits and need a configured identity', async (t) => {
+  const bad = setup(t, { tasks: [task('a', [], { commit: 'added stuff' })] }, []);
+  assert.match((await bad.run()).out, /Conventional Commits/);
+  const good = setup(t, { tasks: [task('a', [], { commit: 'fix(seed): create the missing file' })] }, [put('a')]);
+  assert.equal((await good.run()).code, 0);
+  assert.equal(good.subjects()[1], 'fix(seed): create the missing file');
+  const anonymous = setup(t, { tasks: [task('a')] }, []);
+  anonymous.git(anonymous.repo, 'config', '--unset', 'user.email');
+  assert.match((await anonymous.run()).out, /user\.email/);
+  assert.equal(anonymous.calls().length, 0);
+  assert.ok(!existsSync(anonymous.queues));
+});
+
+test('secrets and temporary files are never committed; --retry redoes the task', async (t) => {
+  const key = `ghp_${'a1'.repeat(18)}`;
+  for (const [file, text] of [['.env', 'X=1\n'], ['debug.log', 'x\n'], ['config.js', `const t = '${key}';\n`]]) {
+    const e = setup(t, { tasks: [task('a')] }, [{ write: { a: 'a\n', [file]: text } }, put('a')]);
+    const r = await e.run();
+    assert.equal(r.code, 2, r.out);
+    assert.ok(r.out.includes(file) && !r.out.includes(key), r.out);
+    assert.deepEqual(e.subjects(), ['init']);
+    assert.equal((await e.resume()).code, 2);
+    assert.equal((await e.resume('--retry')).code, 0);
+    assert.equal(e.git(e.clone(), 'ls-files', file), '');
+  }
+});
+
+test('the daily report lists finished tasks and whether their commits reached the source', async (t) => {
+  const e = setup(t, { tasks: [task('a')] }, [put('a')]);
+  assert.equal((await e.run()).code, 0);
+  const report = async (...a: string[]) => (await e.start('queue', 'report', ...a).done).out;
+  assert.match(await report(), /Sarcini finalizate: 1[\s\S]*feat: Create a \| nu \|/);
+  e.git(e.repo, 'fetch', '-q', e.clone(), e.queue().branch);
+  e.git(e.repo, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+  assert.match(await report(), /feat: Create a \| da \|/);
+  assert.match(await report('--date', '2000-01-01'), /Sarcini finalizate: 0/);
+});
+
+test('identity check reports the GitHub association without changing the configuration', async (t) => {
+  const e = setup(t, { tasks: [task('a')] }, []);
+  const config = () => readFileSync(join(e.repo, '.git/config'), 'utf8');
+  const before = config();
+  const check = async (emails: string) => {
+    writeFileSync(join(e.dir, 'bin/gh'), `#!/bin/sh\n[ "$2" = user ] && echo '{"login":"dev","id":7}' && exit 0\n${emails}\n`, { mode: 0o755 });
+    return (await e.start('queue', 'identity', '--repo', e.repo).done).out;
+  };
+  assert.match(await check(`echo '[{"email":"dev@example.com","verified":true},{"email":"other@example.com","verified":true}]'`), /CONFIRMAT/);
+  assert.doesNotMatch(await check(`echo '[{"email":"other@example.com","verified":true}]'`), /other@/);
+  assert.match(await check(`echo '[]'`), /NEASOCIAT/);
+  assert.match(await check('exit 1'), /NEVERIFICAT/);
+  assert.equal(config(), before);
 });

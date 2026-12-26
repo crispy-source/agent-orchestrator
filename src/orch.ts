@@ -265,12 +265,14 @@ orch resume <id> [--answer "<răspuns>"]
 orch status [<id>]
 orch queue run --repo <dir> <coada.json>
 orch queue resume <qid> [--approve <taskId>] [--answer "<răspuns>"] [--retry] [--max-calls N] [--max-minutes M]
-orch queue status [<qid>]`;
+orch queue status [<qid>]
+orch queue report [--date AAAA-LL-ZZ]
+orch queue identity --repo <dir>`;
 
 async function main() {
   const { values: v, positionals: [cmd, arg, target] } = parseArgs({ allowPositionals: true, options: {
     repo: { type: 'string' }, test: { type: 'string' }, 'task-file': { type: 'string' }, image: { type: 'string', multiple: true }, answer: { type: 'string' },
-    approve: { type: 'string' }, retry: { type: 'boolean' }, 'max-calls': { type: 'string' }, 'max-minutes': { type: 'string' },
+    approve: { type: 'string' }, retry: { type: 'boolean' }, 'max-calls': { type: 'string' }, 'max-minutes': { type: 'string' }, date: { type: 'string' },
   } });
   if (cmd === 'queue') {
     const { queueMain } = await import('./queue.ts');
