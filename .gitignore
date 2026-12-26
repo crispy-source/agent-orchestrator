@@ -1,2 +1,17 @@
+# Run state, prompts, model output and logs
 runs/
+
 node_modules/
+coverage/
+*.log
+*.tmp
+
+# Local secrets and settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+
+.DS_Store
