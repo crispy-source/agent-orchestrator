@@ -1,0 +1,27 @@
+{
+  "test": "npm test",
+  "limits": { "maxCalls": 12, "maxMinutes": 30 },
+  "tasks": [
+    {
+      "id": "parse",
+      "objective": "Add `parseDuration(text)` to src/duration.js, the inverse of `formatDuration`.",
+      "acceptance": [
+        "parseDuration('1h 30m') returns 5400",
+        "Throws RangeError for empty text, unknown units, and repeated or out-of-order units",
+        "Tests cover the above"
+      ]
+    },
+    {
+      "id": "add",
+      "dependsOn": ["parse"],
+      "objective": "Add `addDurations(...texts)` to src/duration.js: the formatted sum of duration strings, built on parseDuration and formatDuration.",
+      "acceptance": ["addDurations('1h', '30m') returns '1h 30m'", "No arguments returns '0s'", "Tests cover the above"]
+    },
+    {
+      "id": "cli",
+      "dependsOn": ["add"],
+      "objective": "Add src/cli.js, which prints the sum of the durations given as command line arguments.",
+      "acceptance": ["`node src/cli.js 1h 30m` prints 1h 30m", "Invalid input exits with code 1 and a one-line message on stderr", "Tests cover the above"]
+    }
+  ]
+}

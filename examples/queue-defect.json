@@ -1,0 +1,15 @@
+{
+  "test": "node -e \"import('./src/duration.js').then((m) => process.exit(m.parseDuration('1h 30m') === 5400 ? 0 : 1))\"",
+  "limits": { "maxCalls": 2, "maxMinutes": 15 },
+  "tasks": [
+    {
+      "id": "parse",
+      "objective": "Add `parseDuration(text)` to src/duration.js, the inverse of `formatDuration`, as an `export function`.",
+      "acceptance": [
+        "parseDuration('1h 30m') returns 5400",
+        "Throws RangeError for every invalid text: empty, unknown units, repeated or out-of-order units. It never returns a value for invalid input",
+        "Tests cover the above"
+      ]
+    }
+  ]
+}

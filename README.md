@@ -1,6 +1,6 @@
-# Agent Orchestrator v0.1.1
+# Agent Orchestrator v0.1.2
 
-Trimiți un task o singură dată. Claude Code implementează, testele rulează în sandbox, Codex face review read-only, iar defectele dovedite se întorc la Claude pentru cel mult două runde de corecție.
+Trimiți un task o singură dată. Claude Code implementează, testele rulează în sandbox, Codex face review read-only, iar defectele dovedite se întorc la Claude pentru cel mult două runde de corecție. Mai multe taskuri cu dependențe se pot rula consecutiv dintr-o [coadă](#coada-de-sarcini).
 
 ```
 teste inițiale -> IMPLEMENT (Claude) -> TEST -> REVIEW (Codex) -> raport
@@ -43,12 +43,79 @@ Repo-ul trebuie să nu aibă modificări necomise. Rezultatul rămâne în worki
 
 Modelele, effort-ul, rundele și timeout-urile se schimbă în `config.json`.
 
+## Coada de sarcini
+
+```bash
+orch queue run --repo ~/Projects/x coada.json
+orch queue status [qid]
+orch queue resume <qid> [--approve <id>] [--answer "..."] [--retry] [--max-calls N] [--max-minutes M]
+```
+
+```json
+{
+  "test": "npm test",
+  "copy": ["node_modules"],
+  "limits": { "maxCalls": 12, "maxMinutes": 60 },
+  "tasks": [
+    { "id": "parse", "objective": "...", "acceptance": ["..."] },
+    { "id": "cli", "objective": "...", "acceptance": ["..."], "dependsOn": ["parse"], "requiresApproval": true, "test": "npm run test:cli" }
+  ]
+}
+```
+
+`id`, `objective` și `acceptance` sunt obligatorii. `test` se dă o dată pentru coadă sau per sarcină. `limits` este opțional (implicit 6 apeluri per sarcină și 120 de minute). Cheile necunoscute, dependențele inexistente și ciclurile sunt refuzate înainte de orice apel. Sarcinile rulează una câte una, dependențele întâi, altfel în ordinea din fișier.
+
+### Izolare și checkpoint-uri
+
+- Agenții lucrează într-o clonă privată, `runs/queues/<qid>/repo`, pe branch-ul `orch/<qid>`, fără remote. **Repo-ul tău este doar citit.** Poți lucra în el în timpul cozii.
+- Coada pornește din HEAD. Modificările necomise **nu sunt incluse** (primești avertisment).
+- După fiecare sarcină reușită se face un commit local în clonă (fără hook-uri sau semnare), iar următoarea pornește de acolo. Se comite doar exact ce a fost revizuit.
+- Fișierele ignorate de Git nu ajung în clonă. Cele necesare la teste (`node_modules`) se trec în `copy`.
+- Nu există push, fetch sau merge automat. Raportul `runs/queues/<qid>/report.md` dă comenzile de preluare.
+
+### Oprire și reluare
+
+Coada se oprește la prima sarcină care nu reușește. Sarcinile finalizate nu se repetă. Rapoartele și logurile fiecărei sarcini sunt în `runs/<qid>-<id>/`.
+
+| Cauză | Stare / exit | Reluare cu `queue resume <qid>` |
+|---|---|---|
+| Limită de utilizare | paused / 3 | fără opțiuni, mai târziu |
+| Întrebare de la implementator | paused / 3 | `--answer "..."` |
+| Sarcină cu `requiresApproval`, înainte de execuție | paused / 3 | `--approve <id>` |
+| Buget de apeluri sau de timp epuizat | paused / 3 | `--max-calls N` sau `--max-minutes M` (total, nu în plus) |
+| Ctrl+C | interrupted / 130 | fără opțiuni |
+| Eroare | failed / 1 | rezolvi cauza |
+| Sarcină `blocked` | blocked / 2 | `--retry`: încercarea veche merge în `git stash` în clonă, apoi rulare nouă |
+
+`maxCalls` numără toate apelurile, inclusiv cele eșuate sau întrerupte. `maxMinutes` numără timpul de rulare, fără pauzele dintre reluări, și oprește agentul în curs.
+
+Dacă modifici manual clona, coada refuză să facă commit sau să continue și nu șterge nimic.
+
+### Exemple
+
+```bash
+examples/make-demo.sh /tmp/demo-queue
+orch queue run --repo /tmp/demo-queue examples/queue.json          # 3 sarcini dependente
+```
+
+Bucla de corecție cu modele reale și un defect controlat: `defect-claude.sh` rulează Claude real, apoi face ca textul invalid să întoarcă `0`, lucru pe care testul smoke nu îl verifică.
+
+```bash
+examples/make-demo.sh /tmp/demo-defect
+mkdir /tmp/defect-bin && ln -s "$PWD/examples/defect-claude.sh" /tmp/defect-bin/claude
+export REAL_CLAUDE="$(command -v claude)" DEFECT_MARKER=/tmp/defect-bin/planted
+PATH=/tmp/defect-bin:$PATH orch queue run --repo /tmp/demo-defect examples/queue-defect.json   # se oprește: 2/2 apeluri
+PATH=/tmp/defect-bin:$PATH orch queue resume <qid> --max-calls 4
+```
+
+Rulare din 26 dec. 2026: Codex a prins defectul (`high`), Claude l-a corectat, re-review-ul nu a mai cerut corecții (o observație `low`). 4 apeluri, 103 s activ, repo sursă neschimbat. Este o singură rulare.
+
 ## Permisiuni
 
 - **Claude** are doar unelte de fișiere, limitate la repo (`--restricted`), fără shell și fără servere MCP.
 - **Codex** rulează cu `--sandbox read-only`, fără configurația, regulile și serverele MCP personale. Un hash verifică după review că fișierele nu s-au schimbat.
 - **Comanda de test** o dai tu. Rulează în `bwrap` fără rețea, cu `$HOME` ascuns (în afară de repo, `~/.nvm` și browserele Playwright) și `.git` read-only. Serverele pe `127.0.0.1` funcționează. Instalează dependențele dinainte.
-- Nu există commit, push, merge sau deploy și nici trecere automată la alt model.
+- Nu există push, merge sau deploy și nici trecere automată la alt model. `run` nu face commit; coada face commit doar în clona ei.
 
 ## Vizual
 
@@ -96,9 +163,13 @@ Concluzia este doar pentru taskuri mici. Cu două rulări și variație de 25% �
 - Limita de utilizare este recunoscută după textul erorii. Un mesaj necunoscut dă `failed`, care se poate relua la fel.
 - Fișierele ignorate de Git nu apar în diff, raport sau verificarea prin hash.
 - Claude nu poate instala pachete sau rula comenzi.
+- Coada nu tratează submodulele și Git LFS.
+- După `kill -9` asupra orchestratorului, agentul pornit poate continua să ruleze. Verifică procesele `claude` / `codex` înainte de reluare.
 
 ## Rollback
 
-În repo-ul țintă, raportul dă commit-ul de bază și fișierele modificate. Restaurează selectiv cu `git restore <fișier>` și șterge manual fișierele noi, marcate cu `?`.
+Pentru o coadă neintegrată nu ai nimic de anulat în repo-ul tău; șterge `runs/queues/<qid>/`.
+
+După `run`, în repo-ul țintă, raportul dă commit-ul de bază și fișierele modificate. Restaurează selectiv cu `git restore <fișier>` și șterge manual fișierele noi, marcate cu `?`.
 
 Orchestratorul nu modifică nicio configurație globală. Pentru dezinstalare șterge directorul `~/Projects/agent-orchestrator` și alias-ul, dacă l-ai adăugat.
