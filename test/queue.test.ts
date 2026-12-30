@@ -63,8 +63,8 @@ test('three dependent tasks run in order, one checkpoint each; the source reposi
   assert.ok(!existsSync(join(e.repo, 'a')));
   assert.equal(e.git(e.clone(), 'remote').trim(), '');
   assert.match(e.calls()[2].prompt, /Acceptance criteria:\n- file b exists/);
-  assert.match(e.report(), /Sarcini finalizate: 3\/3[\s\S]*Apeluri la modele: 6\/18[\s\S]*git -C .* merge orch\//);
-  assert.match((await e.resume()).out, /deja finalizată/);
+  assert.match(e.report(), /Tasks done: 3\/3[\s\S]*Model calls: 6\/18[\s\S]*git -C .* merge orch\//);
+  assert.match((await e.resume()).out, /already done/);
 });
 
 test('uncommitted user changes are left alone, excluded from the clone and reported', async (t) => {
@@ -76,15 +76,15 @@ test('uncommitted user changes are left alone, excluded from the clone and repor
   assert.equal(e.snapshot(), before);
   assert.equal(readFileSync(join(e.repo, 'a'), 'utf8'), 'mine\n');
   assert.equal(readFileSync(join(e.clone(), 'seed.txt'), 'utf8'), 'seed\n');
-  assert.match(e.report(), /necomise/);
+  assert.match(e.report(), /uncommitted/);
 });
 
 test('invalid queue files are refused before any clone or model call', async (t) => {
   for (const [spec, message] of [
-    [{ tasks: [task('a', ['zz'])] }, /inexistentă: zz/],
-    [{ tasks: [task('a', ['b']), task('b', ['a'])] }, /Ciclu/],
-    [{ tasks: [task('a'), task('a')] }, /unice/],
-    [{ tasks: [task('a', [], { requireApproval: true })] }, /necunoscute: requireApproval/],
+    [{ tasks: [task('a', ['zz'])] }, /unknown dependency: zz/],
+    [{ tasks: [task('a', ['b']), task('b', ['a'])] }, /cycle/],
+    [{ tasks: [task('a'), task('a')] }, /unique/],
+    [{ tasks: [task('a', [], { requireApproval: true })] }, /unknown keys: requireApproval/],
     [{ tasks: [task('a')], limits: { maxCalls: 0 } }, /maxCalls/],
     [{ tasks: [task('a')], copy: ['../x'] }, /relative/],
   ] as const) {
@@ -112,7 +112,7 @@ test('SIGINT stops the queue and resume completes it; a second process is refuse
   const e = setup(t, chain(), [put('a'), { ...put('b'), sleep: 60_000 }, put('b'), put('c')]);
   const { child, done } = e.start(...e.runArgs);
   while (e.calls().length < 3) await new Promise((r) => setTimeout(r, 50));
-  assert.match((await e.resume()).out, /încă activă/);
+  assert.match((await e.resume()).out, /still active/);
   child.kill('SIGINT');
   assert.equal((await done).code, 130);
   assert.equal(e.queue().status, 'interrupted');
@@ -151,12 +151,12 @@ test('a task that requires approval does not start without it', async (t) => {
 });
 
 test('a human decision pauses the queue until answered; orch resume cannot bypass the queue', async (t) => {
-  const e = setup(t, { tasks: [task('a')] }, [{ question: 'A sau B?' }, put('a')]);
+  const e = setup(t, { tasks: [task('a')] }, [{ question: 'A or B?' }, put('a')]);
   assert.equal((await e.run()).code, 3);
-  assert.match((await e.resume()).out, /A sau B/);
-  assert.match((await e.start('resume', `${e.id()}-a`, '--answer', 'B').done).out, /aparține cozii/);
-  assert.equal((await e.resume('--answer', 'B, sigur')).code, 0);
-  assert.match(e.calls()[1].prompt, /B, sigur/);
+  assert.match((await e.resume()).out, /A or B/);
+  assert.match((await e.start('resume', `${e.id()}-a`, '--answer', 'B').done).out, /belongs to queue/);
+  assert.equal((await e.resume('--answer', 'B, sure')).code, 0);
+  assert.match(e.calls()[1].prompt, /B, sure/);
 });
 
 test('a blocked task stops the queue; --retry keeps the old attempt in a stash', async (t) => {
@@ -175,7 +175,7 @@ test('the model call budget is enforced across tasks and can be raised on resume
   const e = setup(t, chain({ limits: { maxCalls: 3 } }), ABC);
   const r = await e.run();
   assert.equal(r.code, 3, r.out);
-  assert.match(r.out, /3 apeluri[\s\S]*--max-calls/);
+  assert.match(r.out, /3 model calls[\s\S]*--max-calls/);
   assert.equal(e.calls().length, 3);
   assert.equal((await e.resume()).code, 3);
   assert.equal(e.calls().length, 3);
@@ -187,7 +187,7 @@ test('the total duration limit stops a running agent', async (t) => {
   const e = setup(t, { tasks: [task('a')], limits: { maxMinutes: 0.05 } }, [{ ...put('a'), sleep: 60_000 }, put('a')]);
   const r = await e.run();
   assert.equal(r.code, 3, r.out);
-  assert.match(e.queue().reason, /Durata totală/);
+  assert.match(e.queue().reason, /total duration/);
   assert.equal((await e.resume()).code, 3);
   assert.equal(e.calls().length, 1);
   assert.equal((await e.resume('--max-minutes', '5')).code, 0);
@@ -207,7 +207,7 @@ test('manual changes in the clone are never committed or overwritten', async (t)
   writeFileSync(join(e.clone(), 'manual'), 'mine\n');
   const r = await e.resume('--approve', 'b');
   assert.equal(r.code, 1, r.out);
-  assert.match(r.out, /necomise înainte de b/);
+  assert.match(r.out, /uncommitted changes before b/);
   assert.equal(readFileSync(join(e.clone(), 'manual'), 'utf8'), 'mine\n');
   assert.equal(e.calls().length, 2);
 });
@@ -243,11 +243,11 @@ test('the daily report lists finished tasks and whether their commits reached th
   const e = setup(t, { tasks: [task('a')] }, [put('a')]);
   assert.equal((await e.run()).code, 0);
   const report = async (...a: string[]) => (await e.start('queue', 'report', ...a).done).out;
-  assert.match(await report(), /Sarcini finalizate: 1[\s\S]*feat: Create a \| nu \|/);
+  assert.match(await report(), /Tasks done: 1[\s\S]*feat: Create a \| no \|/);
   e.git(e.repo, 'fetch', '-q', e.clone(), e.queue().branch);
   e.git(e.repo, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
-  assert.match(await report(), /feat: Create a \| da \|/);
-  assert.match(await report('--date', '2000-01-01'), /Sarcini finalizate: 0/);
+  assert.match(await report(), /feat: Create a \| yes \|/);
+  assert.match(await report('--date', '2000-01-01'), /Tasks done: 0/);
 });
 
 test('identity check reports the GitHub association without changing the configuration', async (t) => {
@@ -258,9 +258,9 @@ test('identity check reports the GitHub association without changing the configu
     writeFileSync(join(e.dir, 'bin/gh'), `#!/bin/sh\n[ "$2" = user ] && echo '{"login":"dev","id":7}' && exit 0\n${emails}\n`, { mode: 0o755 });
     return (await e.start('queue', 'identity', '--repo', e.repo).done).out;
   };
-  assert.match(await check(`echo '[{"email":"dev@example.com","verified":true},{"email":"other@example.com","verified":true}]'`), /CONFIRMAT/);
+  assert.match(await check(`echo '[{"email":"dev@example.com","verified":true},{"email":"other@example.com","verified":true}]'`), /CONFIRMED/);
   assert.doesNotMatch(await check(`echo '[{"email":"other@example.com","verified":true}]'`), /other@/);
-  assert.match(await check(`echo '[]'`), /NEASOCIAT/);
-  assert.match(await check('exit 1'), /NEVERIFICAT/);
+  assert.match(await check(`echo '[]'`), /NOT LINKED/);
+  assert.match(await check('exit 1'), /UNVERIFIED/);
   assert.equal(config(), before);
 });

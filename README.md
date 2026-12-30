@@ -13,8 +13,6 @@ Hand over a task once. An implementer agent writes the change, your tests run in
 
 It works through official vendor CLIs signed in with your existing subscriptions. API keys are removed from the agents' environment and an API-key login is refused. See [requirements](#installation) for the supported tools.
 
-> **Language note:** this documentation is in English, but CLI messages, reports and the agents' written summaries are currently in **Romanian**. See the [roadmap](ROADMAP.md).
-
 This is an independent project. It is not affiliated with any AI vendor, nor with other projects named "agent-orchestrator".
 
 ## Contents
@@ -207,7 +205,6 @@ Each is a single run, not a benchmark. More notes in [docs/evaluations.md](docs/
 ## Limitations
 
 - Linux only. Sequential only. One supported tool per role (see [requirements](#installation)).
-- CLI output and reports are in Romanian.
 - The implementer cannot run commands or install packages. Install dependencies beforehand.
 - If the implementer rejects a finding without changing anything, the run stops as `blocked`.
 - An unrecognised usage-limit message ends as `failed`, which can be resumed.

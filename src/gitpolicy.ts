@@ -10,7 +10,7 @@ export function author(repo: string): Author {
   const get = (key: string) => { try { return run('git', ['-C', repo, 'config', '--get', key]).trim(); } catch { return ''; } };
   const name = get('user.name'), email = get('user.email');
   if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-    throw new Error('Git nu are user.name și un user.email valid pentru acest repo. Configurează-le tu; orchestratorul nu modifică configurația.');
+    throw new Error('Git has no user.name and valid user.email for this repository. Set them yourself; the orchestrator does not change the configuration.');
   }
   return { name, email };
 }
@@ -19,15 +19,15 @@ export function author(repo: string): Author {
 export function githubAssociation(email: string): string {
   const gh = (path: string) => JSON.parse(run('gh', ['api', path]));
   let login: string, id: number;
-  try { ({ login, id } = gh('user')); } catch { return 'NEVERIFICAT: gh lipsește sau nu este autentificat'; }
+  try { ({ login, id } = gh('user')); } catch { return 'UNVERIFIED: gh is missing or not logged in'; }
   const mail = email.toLowerCase();
-  if ([`${id}+${login}`, login].some((u) => `${u}@users.noreply.github.com`.toLowerCase() === mail)) return `CONFIRMAT: adresă noreply a contului ${login}`;
+  if ([`${id}+${login}`, login].some((u) => `${u}@users.noreply.github.com`.toLowerCase() === mail)) return `CONFIRMED: noreply address of account ${login}`;
   try {
     const found = gh('user/emails').find((e: any) => e.email.toLowerCase() === mail);
-    if (found?.verified) return `CONFIRMAT: adresă verificată a contului ${login}`;
-    return `NEASOCIAT: adresa ${found ? 'nu este verificată' : 'nu apare'} în contul ${login}`;
+    if (found?.verified) return `CONFIRMED: verified address of account ${login}`;
+    return `NOT LINKED: the address ${found ? 'is not verified' : 'is not listed'} in account ${login}`;
   } catch {
-    return `NEVERIFICAT: token-ul gh nu poate citi adresele contului ${login}. Verifică în https://github.com/settings/emails sau rulează: gh auth refresh -h github.com -s user:email`;
+    return `UNVERIFIED: the gh token cannot read the addresses of account ${login}. Check https://github.com/settings/emails or run: gh auth refresh -h github.com -s user:email`;
   }
 }
 
@@ -43,8 +43,8 @@ export function forbidden(repo: string): string[] {
   const staged = (...args: string[]) => run('git', ['-C', repo, 'diff', '--cached', '--no-renames', '--diff-filter=AM', ...args]);
   return staged('--name-only', '-z').split('\0').filter(Boolean).flatMap((file) => {
     const name = basename(file);
-    if ((FORBIDDEN_FILE.test(name) && !/^\.env\.(example|sample|template)$/.test(name)) || FORBIDDEN_DIR.test(file)) return [`${file} (fișier privat sau temporar)`];
+    if ((FORBIDDEN_FILE.test(name) && !/^\.env\.(example|sample|template)$/.test(name)) || FORBIDDEN_DIR.test(file)) return [`${file} (private or temporary file)`];
     const added = staged('-U0', '--no-ext-diff', '--no-textconv', '--text', '--', `:(literal)${file}`).split('\n').filter((l) => l.startsWith('+'));
-    return added.some((l) => SECRET.test(l)) ? [`${file} (pare să conțină un secret)`] : [];
+    return added.some((l) => SECRET.test(l)) ? [`${file} (seems to contain a secret)`] : [];
   });
 }

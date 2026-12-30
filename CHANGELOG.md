@@ -2,6 +2,11 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0, minor behaviour changes may appear in any release.
 
+## [0.1.4] - 2026-12-30
+
+### Changed
+- CLI messages, reports and the language the agents are asked to write in are now English.
+
 ## [0.1.3] - 2026-12-26
 
 ### Added

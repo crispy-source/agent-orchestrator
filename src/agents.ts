@@ -74,11 +74,11 @@ export async function runClaude(o: { cwd: string; prompt: string; log: string; r
   if (o.inputs) args.push('--add-dir', o.inputs);
   if (o.resume) args.push('--resume', o.resume);
   const { code, timedOut } = await exec('claude', args, { cwd: o.cwd, env: agentEnv(), log: o.log, input: o.prompt, timeoutMs: agentTimeout() });
-  if (timedOut) throw new AgentError(`Claude a depășit ${config.agentTimeoutMinutes} minute`);
+  if (timedOut) throw new AgentError(`Claude exceeded ${config.agentTimeoutMinutes} minutes`);
   const raw = read(o.log);
   let r: any;
   try { r = JSON.parse(raw); } catch { throw new AgentError(`Claude (exit ${code}): ${(raw + read(`${o.log}.err`)).trim().slice(-800)}`); }
-  if (code !== 0 || r.is_error || !r.structured_output) throw new AgentError(`Claude (exit ${code}): ${r.result ?? r.subtype ?? 'fără output structurat'}`);
+  if (code !== 0 || r.is_error || !r.structured_output) throw new AgentError(`Claude (exit ${code}): ${r.result ?? r.subtype ?? 'no structured output'}`);
   const u = r.usage ?? {};
   return {
     output: r.structured_output, sessionId: r.session_id, denials: r.permission_denials?.length ?? 0,
@@ -92,7 +92,7 @@ export async function runCodex(o: { cwd: string; prompt: string; log: string; im
     '--ignore-user-config', '--ignore-rules', '--no-subagents', '--web-search', 'disabled', '--json',
     '--output-schema', join(ROOT, 'schemas/review.json'), '-o', last, ...o.images.map((i) => `--image=${i}`)];
   const { code, timedOut } = await exec('codex', args, { cwd: o.cwd, env: agentEnv(), log: o.log, input: o.prompt, timeoutMs: agentTimeout() });
-  if (timedOut) throw new AgentError(`Codex a depășit ${config.agentTimeoutMinutes} minute`);
+  if (timedOut) throw new AgentError(`Codex exceeded ${config.agentTimeoutMinutes} minutes`);
   const events = read(o.log).split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
   const failure = events.filter((e) => e.type === 'turn.failed' || e.type === 'error');
   const done = events.findLast((e) => e.type === 'turn.completed');

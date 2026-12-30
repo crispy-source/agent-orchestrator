@@ -47,7 +47,7 @@ test('success: implement, test, review, report; nothing committed, no API keys p
   assert.equal(names(e), 'claude codex');
   assert.deepEqual(e.calls().flatMap((c) => c.leaked), []);
   assert.equal(e.git('rev-list', '--count', 'HEAD').trim(), '1');
-  assert.match(e.report(), /Apeluri la modele: 2[\s\S]*22 \/ 8 \/ 8/);
+  assert.match(e.report(), /Model calls: 2[\s\S]*22 \/ 8 \/ 8/);
 });
 
 test('failing tests go straight to a fix in the same session, without a review', async (t) => {
@@ -69,7 +69,7 @@ test('low severity and unknown files do not trigger corrections', async (t) => {
   const e = setup(t, [GOOD], [{ findings: [bug('low'), bug('high', 'missing.txt'), bug('high', '../../etc/passwd')] }]);
   assert.equal((await e.run()).code, 0);
   assert.equal(e.state().round, 0);
-  assert.match(e.report(), /informativ/);
+  assert.match(e.report(), /informational/);
 });
 
 test('blocked after two correction rounds', async (t) => {
@@ -77,7 +77,7 @@ test('blocked after two correction rounds', async (t) => {
   const e = setup(t, [v(1), v(2), v(3), GOOD], [{}]);
   assert.equal((await e.run()).code, 2);
   assert.equal(names(e), 'claude claude claude');
-  assert.match(e.state().reason, /după 2 runde/);
+  assert.match(e.state().reason, /after 2 fix rounds/);
 });
 
 test('blocked early when a correction changes nothing', async (t) => {
@@ -104,11 +104,11 @@ test('a Claude session limit pauses; other agent errors fail', async (t) => {
 });
 
 test('a needed decision pauses until it is answered', async (t) => {
-  const e = setup(t, [{ question: 'A sau B?' }, GOOD], [{}]);
+  const e = setup(t, [{ question: 'A or B?' }, GOOD], [{}]);
   assert.equal((await e.run()).code, 3);
-  assert.match((await e.resume()).out, /A sau B/);
-  assert.equal((await e.resume('--answer', 'B, sigur')).code, 0);
-  assert.match(e.calls()[1].prompt, /B, sigur/);
+  assert.match((await e.resume()).out, /A or B/);
+  assert.equal((await e.resume('--answer', 'B, sure')).code, 0);
+  assert.match(e.calls()[1].prompt, /B, sure/);
 });
 
 test('SIGINT saves state, stops the agent, and resume completes', async (t) => {
@@ -123,9 +123,9 @@ test('SIGINT saves state, stops the agent, and resume completes', async (t) => {
 
 test('refuses a dirty repository and API-key login before any model call', async (t) => {
   const e = setup(t, [GOOD], [{}]);
-  assert.match((await e.run({ FAKE_AUTH: 'api_key' })).out, /costuri API/);
+  assert.match((await e.run({ FAKE_AUTH: 'api_key' })).out, /API costs/);
   writeFileSync(join(e.repo, 'dirty.txt'), 'x');
-  assert.match((await e.run()).out, /necomise/);
+  assert.match((await e.run()).out, /uncommitted/);
   assert.equal(e.calls().length, 0);
 });
 
