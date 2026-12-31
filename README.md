@@ -193,6 +193,8 @@ Checked with **real models** on 26 December 2026 (Claude Code 2.1.358 with `sonn
 
 Each is a single run, not a benchmark. More notes in [docs/evaluations.md](docs/evaluations.md).
 
+**Direct agent vs. orchestrator** (a local v0.2.0, not yet published on `main`): on 4 small tasks, one run each, a direct single agent was 2.2x faster in total and used 3x fewer calls. On task 3 the reviewer caught 1 real bug that the tests missed, then the run ended `blocked` on edge cases. Details and limits: [docs/benchmarks.md](docs/benchmarks.md).
+
 **Not yet validated with real models:**
 
 - A queue with several dependent tasks
